@@ -28,3 +28,5 @@ Legacy apt dependencies:
 'libsdl2-mixer-dev',
 'portaudio19-dev',  # pyaudio
 'sox',
+
+When installing robot-hat dependencies, hardcode debian version to 12 in install.py file.

@@ -1,7 +1,8 @@
 import rclpy
 from rclpy.node import Node
 
-from std_msgs.msg import String, Float32
+from std_msgs.msg import Float64
+from sensor_msgs.msg import Imu
 
 import time
 from robot_hat import I2C, fileDB
@@ -395,10 +396,12 @@ class Sh3001(I2C):
 
     # init
     def __init__(self):
-        super().__init__(address=self.SH3001_ADDRESS)
+        super().__init__(address=self.SH3001_ADDRESS, bus=1)
         if not self.is_avaliable():
             raise IOError("SH3001 is not avaliable")
+
         self.sh3001_init()
+
         self.db = fileDB(db=db)
         self.acc_offset = self.get_from_config('calibrate_offset_list',
                                                default_value=str(
@@ -507,6 +510,7 @@ class Sh3001(I2C):
         # print('acc_config')
         # enable acc digital filter
         regData = self.mem_read(1, self.SH3001_ACC_CONF0)
+
         regData[0] |= 0x01
         self.mem_write(regData, self.SH3001_ACC_CONF0)
 
@@ -519,6 +523,7 @@ class Sh3001(I2C):
         # print(regData)
 
         # bypass acc low pass filter or not
+
         regData = self.mem_read(1, self.SH3001_ACC_CONF3)
         regData[0] &= 0x17
         regData[0] |= (accCutOffFreq | accFilterEnble)
@@ -656,15 +661,14 @@ class Sh3001(I2C):
             self.set_offset(self.acc_offset)
             print('offset: ', self.acc_offset)
 
-
-
 class IMUNode(Node):
 
     def __init__(self):
         super().__init__('imu_sh3001')
-        self.publisher_ = self.create_publisher(Float32, 'ultrasonic_distance', 10)
-        timer_period = 0.5  # seconds
+        self.publisher_ = self.create_publisher(Imu, 'imu_data', 10)
+        timer_period = 0.001  # seconds
         self.timer = self.create_timer(timer_period, self.timer_callback)
+        self.deg_2_rad = math.pi / 180
 
         # self.imu = Sh3001(db=config_file)
         self.imu = Sh3001()
@@ -675,6 +679,9 @@ class IMUNode(Node):
         self.imu_fail_count = 0
         self.get_logger().info('Initialized imu node')
                  # imu calibrate
+
+        self.pitch = 0
+        self.roll = 0
         _ax = 0
         _ay = 0
         _az = 0
@@ -684,6 +691,7 @@ class IMUNode(Node):
         t = 10
         for _ in range(t):
             data = self.imu._sh3001_getimudata()
+            print("Data: ", data)
             if data == False:
                 break
 
@@ -726,24 +734,54 @@ class IMUNode(Node):
             ay = -ay
             az = -az
 
-            self.pitch = math.atan(ay/math.sqrt(ax*ax+az*az))*57.2957795
-            self.roll = math.atan(az/math.sqrt(ax*ax+ay*ay))*57.2957795
+            self.pitch = math.atan(ay/math.sqrt(ax*ax+az*az))
+            self.roll = math.atan(az/math.sqrt(ax*ax+ay*ay))
 
             self.imu_fail_count = 0
-            time.sleep(0.05)
+            msg = Imu()
+            msg.header.frame_id = "imu"
+            msg.header.stamp = self.get_clock().now().to_msg()
+        
+            cp = math.cos(self.pitch * 0.5)
+            sp = math.sin(self.pitch * 0.5)
+            cr = math.cos(self.roll * 0.5)
+            sr = math.sin(self.roll * 0.5)
+            
+            x = cp * cr
+            y = cp * sr
+            z = sp * cr
+            w = - sp * sr
+
+            msg.orientation.x = float(x) 
+            msg.orientation.y = float(y) 
+            msg.orientation.z = float(z)
+            msg.orientation.w = float(w)
+            # msg.orientation_covariance = [-1] * 9
+
+            # Using SH3001_GYRO_RANGE_2000
+            msg.angular_velocity.x = (float(self.gyroData[0]) / 16.4) * self.deg_2_rad
+            msg.angular_velocity.y = (float(self.gyroData[1]) / 16.4) * self.deg_2_rad
+            msg.angular_velocity.z = (float(self.gyroData[2]) / 16.4) * self.deg_2_rad
+            # msg.angular_velocity_covariance = [-1] * 9
+
+            # 
+            msg.linear_acceleration.x = (float(self.accData[0]) / 16384)
+            msg.linear_acceleration.y = (float(self.accData[1]) / 16384)
+            msg.linear_acceleration.z = (float(self.accData[2]) / 16384)
+
+            print("accelaration: ", self.accData)
+            print("velocity: ", self.gyroData)
+            # msg.linear_acceleration_covariance = [-1] * 9
+
+            self.publisher_.publish(msg)
+            # self.get_logger().info('Publishing: "%s"' % msg)
+
         except Exception as e:
             self.imu_fail_count += 1
-            time.sleep(0.001)
             if self.imu_fail_count > 10:
                 self.get_logger().error(f'\r_imu_thread Exception:{e}')
                 self.exit_flag = True
 
-
-
-        msg = Float32()
-        msg.data = self.gyroData[2]
-        self.publisher_.publish(msg)
-        self.get_logger().info('Publishing: "%s"' % msg.data)
 
 def main(args=None):
     rclpy.init(args=args)
